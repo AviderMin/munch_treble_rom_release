@@ -1,0 +1,175 @@
+name: Redmi K40S (munch)
+on:
+  workflow_dispatch:
+    inputs:
+      REF:
+        description: "私有仓库分支 / Commit"
+        required: true
+        default: "Android-17"
+      URL:
+        description: "移植包下载地址"
+        required: true
+      VENDOR_URL:
+        description: "底包下载地址"
+        required: true
+        default: "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS1.0.15.0.ULMCNXM/miui_MUNCH_OS1.0.15.0.ULMCNXM_945b975314_14.0.zip"
+      DECRYPTION:
+        description: "去除强制加密"
+        required: true
+        type: boolean
+        default: false
+      PERFECTICON:
+        description: "启用完美图标"
+        required: true
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      PORT_ROM_URL: ${{ inputs.URL }}
+      VENDOR_ROM_URL: ${{ inputs.VENDOR_URL }}
+    steps:
+      - name: 计算磁盘预留
+        id: disk
+        run: |
+          temp_reserve_mb=2048
+          if [[ $(stat -c %d /) == "$(stat -c %d /mnt)" ]]; then
+            temp_reserve_mb=12288
+          fi
+          echo "temp_reserve_mb=$temp_reserve_mb" >> "$GITHUB_OUTPUT"
+
+      - name: 最大化构建环境
+        uses: easimon/maximize-build-space@master
+        with:
+          swap-size-mb: 8192
+          root-reserve-mb: 16384
+          temp-reserve-mb: ${{ steps.disk.outputs.temp_reserve_mb }}
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+
+      # 核心改动：跨仓检出私有 port 仓库到 $GITHUB_WORKSPACE
+      - name: 检出私有移植仓库
+        uses: actions/checkout@v4
+        with:
+          repository: AviderMin/munch_treble_rom_build_action
+          ref: ${{ inputs.REF }}
+          token: ${{ secrets.PRIVATE_TOKEN }}
+          persist-credentials: false
+
+      - name: 启动 ROM 下载
+        run: |
+          download_state="$RUNNER_TEMP/rom-download"
+          mkdir "$download_state"
+          if ! command -v aria2c >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y aria2
+            touch "$download_state/apt-updated"
+          fi
+          nohup bash -c '
+            source "$1/build/inputs.sh" || exit 1
+            status=0
+            download_roms "$1" "$2" "$3" || status=$?
+            printf "%s\n" "$status" > "$4/status.tmp" &&
+              mv "$4/status.tmp" "$4/status"
+          ' bash "$GITHUB_WORKSPACE" "$VENDOR_ROM_URL" "$PORT_ROM_URL" "$download_state" \
+            > "$download_state/download.log" 2>&1 </dev/null &
+          echo "$!" > "$download_state/pid"
+
+      - name: 准备 Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
+        with:
+          ndk-version: r27d
+          add-to-path: false
+
+      - name: 准备所需环境
+        run: |
+          sudo timedatectl set-timezone Asia/Shanghai
+          (
+            [[ -f "$RUNNER_TEMP/rom-download/apt-updated" ]] || sudo apt-get update
+            sudo apt-get install -y python3 curl patchelf p7zip-full zstd secilc
+          ) &
+          packages_pid=$!
+          (
+            rustup target list --installed | grep -qx 'aarch64-linux-android' ||
+            rustup target add aarch64-linux-android
+          ) &
+          rust_pid=$!
+          status=0
+          wait "$packages_pid" || status=$?
+          wait "$rust_pid" || status=$?
+          exit "$status"
+
+      - name: 等待 ROM 下载完成
+        run: |
+          download_state="$RUNNER_TEMP/rom-download"
+          pid=$(cat "$download_state/pid")
+          while [[ ! -f "$download_state/status" ]]; do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              if [[ -f "$download_state/status" ]]; then break; fi
+              tail -n 30 "$download_state/download.log"
+              echo "::error::ROM 下载进程已退出，未写入结果"
+              exit 1
+            fi
+            sleep 2
+          done
+          tail -n 30 "$download_state/download.log"
+          if [[ $(cat "$download_state/status") != 0 ]]; then
+            echo "::error::底包或移植包下载失败"
+            exit 1
+          fi
+
+      - name: 构建 ROM
+        run: |
+          sudo env ROM_INPUTS_READY=1 bash "$GITHUB_WORKSPACE"/make.sh \
+            "$PORT_ROM_URL" \
+            "$VENDOR_ROM_URL" \
+            "${{ github.event.inputs.DECRYPTION }}" \
+            "${{ github.event.inputs.PERFECTICON }}" \
+            "$GITHUB_ENV" \
+            "$GITHUB_WORKSPACE" \
+            "${{ steps.setup-ndk.outputs.ndk-path }}" \
+            "$(rustup which cargo)"
+
+      - name: 处理 ROM
+        env:
+          ROM_NAME: ${{ env.rom_name }}
+          MODEL: ${{ env.model }}
+          VENDOR_OS_VERSION: ${{ env.vendor_os_version }}
+          VENDOR_SECURITY_PATCH: ${{ env.vendor_security_patch }}
+          ORIGIN_BASE_LINE: ${{ env.origin_base_line }}
+          VENDOR_BASE_LINE: ${{ env.vendor_base_line }}
+          PORT_OS_VERSION: ${{ env.port_os_version }}
+          PORT_SECURITY_PATCH: ${{ env.port_security_patch }}
+          PORT_BASE_LINE: ${{ env.port_base_line }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE"/GithubRelease
+          cd "$GITHUB_WORKSPACE"/GithubRelease
+          sudo split -b 1536M -d "$GITHUB_WORKSPACE"/zip/"$ROM_NAME" "$ROM_NAME"
+          cd "$GITHUB_WORKSPACE"
+          printf '移植机型: %s\n\n底包版本: %s\n底包安全补丁版本: %s\n底包基线版本: %s\n底包vendor基线版本: %s\n\n移植包版本: %s\n移植包安全补丁版本: %s\n移植包基线版本: %s\n' \
+            "$MODEL" \
+            "$VENDOR_OS_VERSION" \
+            "$VENDOR_SECURITY_PATCH" \
+            "$ORIGIN_BASE_LINE" \
+            "$VENDOR_BASE_LINE" \
+            "$PORT_OS_VERSION" \
+            "$PORT_SECURITY_PATCH" \
+            "$PORT_BASE_LINE" > file.log
+
+      - name: 上传到 Github Release
+        uses: ncipollo/release-action@main
+        with:
+          artifacts: ${{ github.workspace }}/GithubRelease/*
+          name: ${{ env.port_os_version }}
+          tag: ${{ env.port_os_version }}
+          bodyFile: "${{ github.workspace }}/file.log"
+          allowUpdates: true
+          artifactErrorsFailBuild: true
+          token: ${{ secrets.GITHUB_TOKEN }}
