@@ -54,7 +54,7 @@ jobs:
           remove-codeql: "true"
 
       # 核心改动：跨仓检出私有 port 仓库到 $GITHUB_WORKSPACE
-      - name: 检出私有移植仓库
+      - name: 检出移植仓库
         uses: actions/checkout@v4
         with:
           repository: AviderMin/munch_treble_rom_build_action
