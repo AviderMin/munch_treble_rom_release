@@ -127,7 +127,7 @@ jobs:
 
       - name: 构建 ROM
         run: |
-          sudo env ROM_INPUTS_READY=1 QUIET_BUILD=1 BUILD_LOG="$RUNNER_TEMP/rom-build.log" \
+          sudo env ROM_INPUTS_READY=1 BUILD_LOG="$RUNNER_TEMP/rom-build.log" \
             bash "$GITHUB_WORKSPACE"/make.sh \
             "$PORT_ROM_URL" \
             "$VENDOR_ROM_URL" \
