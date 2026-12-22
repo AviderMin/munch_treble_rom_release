@@ -23,6 +23,10 @@ on:
         required: true
         type: boolean
         default: false
+      MARKET_SPOOF:
+        description: "启用商店伪装"
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -136,7 +140,8 @@ jobs:
             "$GITHUB_ENV" \
             "$GITHUB_WORKSPACE" \
             "${{ steps.setup-ndk.outputs.ndk-path }}" \
-            "$(rustup which cargo)"
+            "$(rustup which cargo)" \
+            "${{ inputs.MARKET_SPOOF }}"
 
       - name: 处理 ROM
         env:
