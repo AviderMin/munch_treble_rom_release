@@ -37,50 +37,98 @@ jobs:
       PORT_ROM_URL: ${{ inputs.URL }}
       VENDOR_ROM_URL: ${{ inputs.VENDOR_URL }}
     steps:
-      - name: 检测 Runner 磁盘布局
+      - name: 检测环境并并行清理构建空间
         id: disk
         run: |
-          if [[ $(stat -c %d /) == "$(stat -c %d /mnt)" ]]; then
-            echo "same_disk=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "same_disk=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: 清理构建空间（单盘）
-        if: steps.disk.outputs.same_disk == 'true'
-        run: |
-          echo "=== 清理前磁盘与交换空间 ==="
-          df -h /
+          echo "=== 清理前磁盘与内存 ==="
+          df -h / /mnt 2>/dev/null || df -h /
           free -h
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android \
-            /opt/ghc \
-            /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost \
-            /usr/share/swift \
-            /opt/az \
-            /usr/local/share/powershell \
-            /usr/share/miniconda
-          if command -v docker >/dev/null 2>&1; then
-            sudo docker system prune -af --volumes || true
-          fi
-          echo "=== 清理后磁盘空间 ==="
-          df -h /
 
-      - name: 最大化构建环境（双盘）
+          same_disk=false
+          if [[ $(stat -c %d /) == "$(stat -c %d /mnt 2>/dev/null || stat -c %d /)" ]]; then
+            same_disk=true
+          fi
+
+          mem_total_mb=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)
+          if (( mem_total_mb >= 12288 )); then
+            swap_size_mb=1024
+          else
+            swap_size_mb=4096
+          fi
+
+          # 优先复用 Runner 预装的 NDK r27，避免删除后再重新下载解压。
+          ndk_path=""
+          while IFS= read -r cand; do
+            [[ -n "$cand" ]] || continue
+            if [[ -x "$cand/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang" && \
+                  -x "$cand/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang" ]]; then
+              sudo mv "$cand" /opt/android-ndk-r27
+              ndk_path=/opt/android-ndk-r27
+              echo "复用预装 Android NDK: $cand -> $ndk_path"
+              break
+            fi
+          done < <(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 -type d -name '27.*' 2>/dev/null | sort -V | tac || true)
+
+          if [[ -n "$ndk_path" ]]; then
+            root_reserve_mb=4096
+          else
+            root_reserve_mb=8192
+          fi
+
+          # 保留当前生效的 JDK 17+，记录待清理的多余旧 JDK 目录。
+          jvm_purge=()
+          if command -v java >/dev/null 2>&1; then
+            java_real=$(readlink -f "$(command -v java)")
+            active_jvm_root=$(printf '%s\n' "$java_real" | sed -nE 's#^(/usr/lib/jvm/[^/]+)/.*#\1#p')
+            if [[ -n "$active_jvm_root" && -d /usr/lib/jvm ]]; then
+              for d in /usr/lib/jvm/*; do
+                if [[ -d "$d" && ! -L "$d" && "$d" != "$active_jvm_root" ]]; then
+                  jvm_purge+=("$d")
+                fi
+              done
+            fi
+          fi
+
+          # 单盘与双盘共用同一套并行清理，彻底释放无用预装大户。
+          (sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift || true) &
+          (sudo rm -rf /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/local/share/powershell || true) &
+          (sudo rm -rf /usr/share/miniconda /opt/az /opt/microsoft /usr/local/julia* \
+            /usr/local/share/chromium /usr/lib/google-cloud-sdk /usr/local/aws-cli \
+            /usr/local/graalvm /usr/share/gradle* /usr/share/mysql* "${jvm_purge[@]}" || true) &
+          (
+            if [[ -d /opt/hostedtoolcache ]]; then
+              sudo find /opt/hostedtoolcache -mindepth 1 -maxdepth 1 -exec rm -rf {} + || true
+            fi
+            if command -v docker >/dev/null 2>&1; then
+              sudo docker system prune -af --volumes >/dev/null 2>&1 || true
+            fi
+          ) &
+          if [[ "$same_disk" == "true" && "$mem_total_mb" -ge 12288 && -f /swapfile ]]; then
+            (sudo swapoff /swapfile 2>/dev/null && sudo rm -f /swapfile || true) &
+          fi
+          wait
+
+          echo "same_disk=$same_disk" >> "$GITHUB_OUTPUT"
+          echo "swap_size_mb=$swap_size_mb" >> "$GITHUB_OUTPUT"
+          echo "root_reserve_mb=$root_reserve_mb" >> "$GITHUB_OUTPUT"
+          echo "ndk_path=$ndk_path" >> "$GITHUB_OUTPUT"
+
+          echo "=== 清理后磁盘与内存 ==="
+          df -h / /mnt 2>/dev/null || df -h /
+          free -h
+
+      - name: 最大化构建环境（双盘 LVM 合并）
         if: steps.disk.outputs.same_disk != 'true'
         uses: easimon/maximize-build-space@master
         with:
-          swap-size-mb: 8192
-          root-reserve-mb: 16384
+          swap-size-mb: ${{ steps.disk.outputs.swap_size_mb }}
+          root-reserve-mb: ${{ steps.disk.outputs.root_reserve_mb }}
           temp-reserve-mb: 2048
-          remove-dotnet: "true"
-          remove-android: "true"
-          remove-haskell: "true"
-          remove-codeql: "true"
-          remove-docker-images: "true"
+          remove-dotnet: "false"
+          remove-android: "false"
+          remove-haskell: "false"
+          remove-codeql: "false"
+          remove-docker-images: "false"
 
       # 核心改动：跨仓检出私有 port 仓库到 $GITHUB_WORKSPACE
       - name: 检出移植仓库
@@ -116,8 +164,9 @@ jobs:
             > "$download_state/download.log" 2>&1 </dev/null &
           echo "$!" > "$download_state/pid"
 
-      - name: 准备 Android NDK
+      - name: 准备 Android NDK（预装缺失时回退）
         id: setup-ndk
+        if: steps.disk.outputs.ndk_path == ''
         uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
         with:
           ndk-version: r27d
@@ -186,7 +235,7 @@ jobs:
             "${{ github.event.inputs.PERFECTICON }}" \
             "$GITHUB_ENV" \
             "$GITHUB_WORKSPACE" \
-            "${{ steps.setup-ndk.outputs.ndk-path }}" \
+            "${{ steps.disk.outputs.ndk_path || steps.setup-ndk.outputs.ndk-path }}" \
             "$(rustup which cargo)" \
             "${{ inputs.MARKET_SPOOF }}"
 
@@ -206,6 +255,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE"/GithubRelease
           cd "$GITHUB_WORKSPACE"/GithubRelease
           sudo split -b 1536M -d "$GITHUB_WORKSPACE"/zip/"$ROM_NAME" "$ROM_NAME"
+          sudo rm -f "$GITHUB_WORKSPACE"/zip/"$ROM_NAME"
           cd "$GITHUB_WORKSPACE"
           printf '移植机型: %s\n\n底包版本: %s\n底包安全补丁版本: %s\n底包基线版本: %s\n底包vendor基线版本: %s\n\n移植包版本: %s\n移植包安全补丁版本: %s\n移植包基线版本: %s\n' \
             "$MODEL" \
