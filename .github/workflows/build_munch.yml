@@ -271,12 +271,49 @@ jobs:
           fi
 
       - name: 上传到 Github Release
-        uses: ncipollo/release-action@v1
-        with:
-          artifacts: ${{ github.workspace }}/GithubRelease/*
-          name: ${{ env.port_os_version }}
-          tag: ${{ env.port_os_version }}
-          bodyFile: "${{ github.workspace }}/file.log"
-          allowUpdates: true
-          artifactErrorsFailBuild: true
-          token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ env.port_os_version }}
+          TARGET_REPO: ${{ github.repository }}
+        run: |
+          if [[ -z "$RELEASE_TAG" ]]; then
+            echo "::error::缺少 port_os_version，无法确定 Release 标签"
+            exit 1
+          fi
+          shopt -s nullglob
+          parts=("$GITHUB_WORKSPACE"/GithubRelease/*)
+          if (( ${#parts[@]} == 0 )); then
+            echo "::error::GithubRelease 目录为空，没有可上传的分卷"
+            exit 1
+          fi
+          # 脱离工作区 .git 目录并显式指定仓库和目标分支，避免跨仓检出时误判仓库。
+          cd "$RUNNER_TEMP"
+          if gh release view "$RELEASE_TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" \
+              --repo "$TARGET_REPO" \
+              --title "$RELEASE_TAG" \
+              --notes-file "$GITHUB_WORKSPACE/file.log"
+          else
+            gh release create "$RELEASE_TAG" \
+              --repo "$TARGET_REPO" \
+              --target "$GITHUB_REF_NAME" \
+              --title "$RELEASE_TAG" \
+              --notes-file "$GITHUB_WORKSPACE/file.log"
+          fi
+          printf '%s\0' "${parts[@]}" | xargs -0 -P 4 -n 1 bash -euo pipefail -c '
+            part="$1"
+            name=$(basename "$part")
+            for attempt in 1 2 3; do
+              start_s=$(date +%s)
+              if gh release upload "$RELEASE_TAG" "$part" --clobber --repo "$TARGET_REPO"; then
+                echo "上传完成: $name (第 ${attempt} 次尝试, 用时 $(( $(date +%s) - start_s )) 秒)"
+                exit 0
+              fi
+              if (( attempt < 3 )); then
+                echo "::warning::上传失败，准备重试 (${attempt}/3): $name"
+                sleep $(( attempt * 5 ))
+              fi
+            done
+            echo "::error::上传最终失败: $name"
+            exit 1
+          ' _
