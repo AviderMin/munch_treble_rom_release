@@ -139,7 +139,7 @@ jobs:
 
       # 核心改动：跨仓检出私有 port 仓库到 $GITHUB_WORKSPACE
       - name: 检出移植仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: AviderMin/munch_treble_rom_build_action
           ref: ${{ inputs.REF }}
@@ -147,7 +147,7 @@ jobs:
           persist-credentials: false
 
       - name: 缓存 compat/framework 依赖
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/framework-compat-cache
           key: framework-compat-jars-v1
