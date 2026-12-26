@@ -89,6 +89,13 @@ jobs:
             fi
           fi
 
+          # 保留编译游戏 Wi-Fi 监听器需要的两个 SDK 文件。
+          sdk="$RUNNER_TEMP/game-wifi-sdk"
+          platform=$(find "$ANDROID_HOME/platforms" -path '*/android-[0-9][0-9]/android.jar' | sort -V | tail -1)
+          d8=$(find "$ANDROID_HOME/build-tools" -path '*/[0-9]*.[0-9]*.[0-9]/lib/d8.jar' | sort -V | tail -1)
+          install -D -m 644 "$platform" "$sdk/android.jar"
+          install -D -m 644 "$d8" "$sdk/d8.jar"
+
           # 单盘与双盘共用同一套并行清理，彻底释放无用预装大户。
           (sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift || true) &
           (sudo rm -rf /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/local/share/powershell || true) &
@@ -227,6 +234,7 @@ jobs:
         run: |
           sudo env ROM_INPUTS_READY=1 \
             FRAMEWORK_COMPAT_CACHE_DIR="$RUNNER_TEMP/framework-compat-cache" \
+            GAME_WIFI_SDK="$RUNNER_TEMP/game-wifi-sdk" \
             BUILD_LOG="$RUNNER_TEMP/rom-build.log" \
             bash "$GITHUB_WORKSPACE"/make.sh \
             "$PORT_ROM_URL" \
