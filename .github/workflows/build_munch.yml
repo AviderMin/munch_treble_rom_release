@@ -139,7 +139,7 @@ jobs:
           token: ${{ secrets.PRIVATE_TOKEN }}
           persist-credentials: false
 
-      - name: 缓存 framework_compat 依赖
+      - name: 缓存 compat/framework 依赖
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/framework-compat-cache
@@ -154,8 +154,9 @@ jobs:
             sudo apt-get install -y aria2
             touch "$download_state/apt-updated"
           fi
+          # 后台进程在 NDK 和依赖准备期间继续运行，用原子状态文件报告结果。
           nohup bash -c '
-            source "$1/build/inputs.sh" || exit 1
+            source "$1/build/prepare/inputs.sh" || exit 1
             status=0
             download_roms "$1" "$2" "$3" || status=$?
             printf "%s\n" "$status" > "$4/status.tmp" &&
@@ -163,7 +164,6 @@ jobs:
           ' bash "$GITHUB_WORKSPACE" "$VENDOR_ROM_URL" "$PORT_ROM_URL" "$download_state" \
             > "$download_state/download.log" 2>&1 </dev/null &
           echo "$!" > "$download_state/pid"
-
       - name: 准备 Android NDK（预装缺失时回退）
         id: setup-ndk
         if: steps.disk.outputs.ndk_path == ''
