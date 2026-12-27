@@ -146,12 +146,6 @@ jobs:
           token: ${{ secrets.PRIVATE_TOKEN }}
           persist-credentials: false
 
-      - name: 缓存 compat/framework 依赖
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/framework-compat-cache
-          key: framework-compat-jars-v1
-
       - name: 启动 ROM 下载
         run: |
           download_state="$RUNNER_TEMP/rom-download"
@@ -202,6 +196,13 @@ jobs:
           wait "$rust_pid" || status=$?
           exit "$status"
 
+      - name: 准备构建缓存
+        if: hashFiles('.github/actions/munch-cache/action.yml') != ''
+        uses: ./.github/actions/munch-cache
+        with:
+          ndk: ${{ steps.disk.outputs.ndk_path || steps.setup-ndk.outputs.ndk-path }}
+          icons: ${{ inputs.PERFECTICON }}
+
       - name: 等待 ROM 下载完成
         run: |
           download_state="$RUNNER_TEMP/rom-download"
@@ -234,6 +235,7 @@ jobs:
         run: |
           sudo env ROM_INPUTS_READY=1 \
             FRAMEWORK_COMPAT_CACHE_DIR="$RUNNER_TEMP/framework-compat-cache" \
+            MUNCH_CACHE_DIR="$RUNNER_TEMP/munch-cache" \
             GAME_WIFI_SDK="$RUNNER_TEMP/game-wifi-sdk" \
             BUILD_LOG="$RUNNER_TEMP/rom-build.log" \
             bash "$GITHUB_WORKSPACE"/make.sh \
