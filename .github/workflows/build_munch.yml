@@ -197,8 +197,9 @@ jobs:
           exit "$status"
 
       - name: 准备构建缓存
-        if: hashFiles('.github/actions/munch-cache/action.yml') != ''
-        uses: ./.github/actions/munch-cache
+        id: build_cache
+        if: hashFiles('.github/actions/cache/action.yml') != ''
+        uses: ./.github/actions/cache
         with:
           ndk: ${{ steps.disk.outputs.ndk_path || steps.setup-ndk.outputs.ndk-path }}
           icons: ${{ inputs.PERFECTICON }}
@@ -235,7 +236,7 @@ jobs:
         run: |
           sudo env ROM_INPUTS_READY=1 \
             FRAMEWORK_COMPAT_CACHE_DIR="$RUNNER_TEMP/framework-compat-cache" \
-            MUNCH_CACHE_DIR="$RUNNER_TEMP/munch-cache" \
+            MUNCH_CACHE_DIR="${{ steps.build_cache.outcome == 'success' && format('{0}/munch-cache', runner.temp) || '' }}" \
             GAME_WIFI_SDK="$RUNNER_TEMP/game-wifi-sdk" \
             BUILD_LOG="$RUNNER_TEMP/rom-build.log" \
             bash "$GITHUB_WORKSPACE"/make.sh \
