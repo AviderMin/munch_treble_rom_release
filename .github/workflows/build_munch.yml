@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       REF:
-        description: "私有仓库分支 / Commit"
+        description: "私有仓库分支 / Commit（如 Android-17 / Android-17-GLO）"
         required: true
         default: "Android-17"
       URL:
@@ -35,8 +35,23 @@ jobs:
     runs-on: ubuntu-latest
     env:
       PORT_ROM_URL: ${{ inputs.URL }}
-      VENDOR_ROM_URL: ${{ inputs.VENDOR_URL }}
     steps:
+      - name: 解析底包地址
+        env:
+          BUILD_REF: ${{ inputs.REF }}
+          INPUT_VENDOR_URL: ${{ inputs.VENDOR_URL }}
+        run: |
+          cn_default="https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS1.0.15.0.ULMCNXM/miui_MUNCH_OS1.0.15.0.ULMCNXM_945b975314_14.0.zip"
+          glo_default="https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS1.0.12.0.ULMMIXM/miui_MUNCHGlobal_OS1.0.12.0.ULMMIXM_6af849fdcc_14.0.zip"
+          vendor_url="$INPUT_VENDOR_URL"
+          if [[ "$BUILD_REF" == *GLO* && "$vendor_url" == "$cn_default" ]]; then
+            vendor_url="$glo_default"
+            echo "检测到 GLO 分支 ($BUILD_REF) 且使用默认 CN 底包，自动切换为 GLO 底包: $vendor_url"
+          else
+            echo "使用底包: $vendor_url"
+          fi
+          echo "VENDOR_ROM_URL=$vendor_url" >> "$GITHUB_ENV"
+
       - name: 检测环境并并行清理构建空间
         id: disk
         run: |
@@ -284,13 +299,21 @@ jobs:
       - name: 上传到 Github Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ env.port_os_version }}
+          PORT_OS_VERSION: ${{ env.port_os_version }}
+          VENDOR_OS_VERSION: ${{ env.vendor_os_version }}
+          BUILD_REF: ${{ inputs.REF }}
           TARGET_REPO: ${{ github.repository }}
         run: |
-          if [[ -z "$RELEASE_TAG" ]]; then
+          if [[ -z "$PORT_OS_VERSION" ]]; then
             echo "::error::缺少 port_os_version，无法确定 Release 标签"
             exit 1
           fi
+          RELEASE_TAG="$PORT_OS_VERSION"
+          if [[ "$BUILD_REF" == *GLO* || "$VENDOR_OS_VERSION" == *MIXM* ]]; then
+            RELEASE_TAG="${PORT_OS_VERSION}-GLO"
+          fi
+          export RELEASE_TAG
+          echo "目标 Release 标签: $RELEASE_TAG"
           shopt -s nullglob
           parts=("$GITHUB_WORKSPACE"/GithubRelease/*)
           if (( ${#parts[@]} == 0 )); then
